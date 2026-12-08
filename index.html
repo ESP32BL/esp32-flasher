@@ -269,17 +269,44 @@
       connectBtn.disabled = true;
       disconnectBtn.disabled = true;
       setStatus('Проверка файла...');
+      
       try {
-        const response = await fetch(CLOUD_DOWNLOAD_URL);
-        if (!response.ok) throw new Error(`Файл не найден (HTTP ${response.status}). Убедитесь, что firmware.bin загружен на GitHub.`);
+        log('☁️ Запрос прошивки...');
         
-        setStatus('Скачивание с облака...');
-        log('☁️ Скачивание прошивки...');
-        
-        const arrayBuffer = await response.arrayBuffer();
+        // Функция для скачивания через XMLHttpRequest (резервный метод)
+        const fetchViaXHR = (url) => {
+          return new Promise((resolve, reject) => {
+            const xhr = new XMLHttpRequest();
+            xhr.open('GET', url, true);
+            xhr.responseType = 'arraybuffer';
+            xhr.onload = () => {
+              if (xhr.status === 200) resolve(xhr.response);
+              else reject(new Error(`HTTP ${xhr.status}`));
+            };
+            xhr.onerror = () => reject(new Error('Network Error (XHR)'));
+            xhr.send();
+          });
+        };
+
+        let arrayBuffer;
+        try {
+          // Пытаемся скачать стандартным fetch
+          const response = await fetch(CLOUD_DOWNLOAD_URL + '?t=' + Date.now()); // Добавляем timestamp чтобы обойти кэш
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          arrayBuffer = await response.arrayBuffer();
+        } catch (fetchError) {
+          // Если fetch упал с ошибкой (CORS, Failed to fetch), пробуем через XHR
+          log(`⚠️ Ошибка Fetch (${fetchError.message}). Пробуем альтернативный метод...`);
+          arrayBuffer = await fetchViaXHR(CLOUD_DOWNLOAD_URL);
+        }
+
+        if (!arrayBuffer || arrayBuffer.byteLength === 0) {
+          throw new Error('Файл пустой или не загружен.');
+        }
+
         log(`✅ Скачано в память: ${(arrayBuffer.byteLength / 1024).toFixed(1)} КБ`);
-        
         await doFlash(new Uint8Array(arrayBuffer));
+
       } catch (err) {
         log(`❌ Ошибка: ${err.message}`);
         setStatus('Ошибка загрузки', 'off');
