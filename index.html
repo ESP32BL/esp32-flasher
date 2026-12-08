@@ -277,22 +277,32 @@
     // ЛОГИКА СКАЧИВАНИЯ С ОБЛАКА
     // ==========================================
     
-    // Функция получения прямой ссылки на первый .bin файл из публичной папки
-    async function getYandexDownloadUrl() {
-      const metaUrl = `https://cloud-api.yandex.net/v1/disk/public/resources?public_key=${encodeURIComponent(YANDEX_PUBLIC_URL)}&limit=100`;
-      const res = await fetch(metaUrl);
-      if (!res.ok) throw new Error(`Ошибка API Облака: ${res.status}`);
-      const data = await res.json();
+    // Функция получения файла через endpoint /download
+    async function getYandexPublicFile(publicUrl, filename) {
+      // Формируем ссылку на конкретный файл внутри публичной папки
+      // Если filename не передан, запрашиваем всю папку (на случай если файл один)
+      const targetUrl = filename ? `${publicUrl}/${filename}` : publicUrl;
       
-      const items = data._embedded.items;
-      // Ищем ЛЮБОЙ файл с расширением .bin (вместо жесткого имени)
-      const fileItem = items.find(item => item.type === 'file' && item.name.toLowerCase().endsWith('.bin'));
+      const apiUrl = `https://cloud-api.yandex.net/v1/disk/public/resources/download?public_key=${encodeURIComponent(targetUrl)}`;
       
-      if (!fileItem) {
-        throw new Error('В папке не найдено ни одного .bin файла.');
+      log('☁️ Запрос прямой ссылки на файл...');
+      const response = await fetch(apiUrl, { referrerPolicy: 'no-referrer' });
+      
+      if (!response.ok) {
+        throw new Error(`API Яндекса вернул ошибку: ${response.status}`);
       }
       
-      return { href: fileItem.file, name: fileItem.name };
+      const json = await response.json();
+      if (!json.href) {
+        throw new Error('Яндекс не вернул ссылку для скачивания.');
+      }
+      
+      log('✅ Ссылка получена. Начинаю скачивание...');
+      const fileResponse = await fetch(json.href);
+      if (!fileResponse.ok) throw new Error(`Ошибка скачивания файла: ${fileResponse.status}`);
+      
+      const arrayBuffer = await fileResponse.arrayBuffer();
+      return arrayBuffer;
     }
 
     cloudFlashBtn.addEventListener('click', async () => {
