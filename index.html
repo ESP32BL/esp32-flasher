@@ -87,12 +87,12 @@
         </div>
         <div class="card">
           <div class="card-title">☁️ Прошивка с облака</div>
-          <div class="hlp">Файл ищется автоматически на GitHub (самая свежая версия).</div>
+          <div class="hlp">Файл ищется автоматически (самая свежая версия).</div>
           <div class="btns"><button id="cloudFlashBtn" class="btn accent" disabled>☁️⚡ Прошить с облака</button></div>
         </div>
         <div class="card">
           <div class="card-title">🌐 Прошивка по IP (OTA)</div>
-          <div class="hlp">Скачает файл <code>ota_package.bin</code> с GitHub и отправит его на устройство.</div>
+          <div class="hlp">Скачает файл <code>ota_package.bin</code> и отправит его на устройство.</div>
           <div class="host-row">
             <input type="text" id="otaHost" value="esp.local" placeholder="esp.local или 192.168.1.50" spellcheck="false" autocomplete="off">
           </div>
@@ -126,11 +126,10 @@
   <script type="module">
     import { ESPLoader, Transport } from 'https://unpkg.com/esptool-js/bundle.js';
     
-    // НАСТРОЙКИ GITHUB API
+    // НАСТРОЙКИ API
     const GITHUB_REPO = 'espopkey6-collab/esp32-flasher';
-    const FIRMWARE_FOLDER = ''; // Папка, где лежат файлы прошивок
-    const OTA_FILENAME = 'ota_package.bin'; // Жестко заданное имя для OTA-файла
-
+    const FIRMWARE_FOLDER = ''; 
+    const OTA_FILENAME = 'ota_package.bin'; 
     const connectBtn = document.getElementById('connectBtn');
     const disconnectBtn = document.getElementById('disconnectBtn');
     const macBtn = document.getElementById('macBtn');
@@ -276,12 +275,12 @@
     });
 
     // ==========================================
-    // ФУНКЦИИ ДЛЯ РАБОТЫ С GITHUB
+    // ФУНКЦИИ ДЛЯ РАБОТЫ 
     // ==========================================
     
     // Поиск САМОГО СВЕЖЕГО файла прошивки (для обычной прошивки)
     async function getLatestFirmware() {
-      log('🔍 Поиск последней версии прошивки на GitHub...');
+      log('🔍 Поиск последней версии прошивки ...');
       const apiUrl = `https://api.github.com/repos/${GITHUB_REPO}/contents/${FIRMWARE_FOLDER}`;
       const response = await fetch(apiUrl);
       if (!response.ok) throw new Error(`GitHub API: ${response.status}`);
@@ -298,7 +297,7 @@
 
     // Скачивание конкретного файла ota_package.bin (для OTA)
     async function getOtaFirmware() {
-      log(`🔍 Поиск OTA-файла (${OTA_FILENAME}) на GitHub...`);
+      log(`🔍 Поиск OTA-файла (${OTA_FILENAME}) ...`);
       const apiUrl = `https://api.github.com/repos/${GITHUB_REPO}/contents/${FIRMWARE_FOLDER}/${OTA_FILENAME}`;
       const response = await fetch(apiUrl);
       
@@ -325,13 +324,13 @@
       macBtn.disabled = true;
       connectBtn.disabled = true;
       disconnectBtn.disabled = true;
-      setStatus('Поиск прошивки на GitHub...');
+      setStatus('Поиск прошивки ...');
       
       try {
         const firmwareInfo = await getLatestFirmware();
         
         setStatus(`Скачивание: ${firmwareInfo.name}`);
-        log(`☁️ Скачивание файла с GitHub...`);
+        log(`☁️ Скачивание файла ...`);
         
         const response = await fetch(firmwareInfo.url + '?t=' + Date.now());
         if (!response.ok) throw new Error(`Ошибка скачивания: ${response.status}`);
@@ -385,12 +384,32 @@
       return s.replace(/\/+$/, '');
     }
 
+    // Версия прошивки из заголовка пакета: "OTA1", формат, число файлов, 2 резерва, затем major.minor.patch.build
+    function pkgVersion(buf) {
+      const b = new Uint8Array(buf);
+      if (b.length < 12 || String.fromCharCode(b[0], b[1], b[2], b[3]) !== 'OTA1') return null;
+      return `${b[8]}.${b[9]}.${b[10]}.${b[11]}`;
+    }
+
+    // Спрашиваем у платы, нужно ли обновление (отправляются только первые 512 байт)
+    async function otaCheck(file) {
+      const form = new FormData();
+      form.append('firmware_head', file.slice(0, 512), file.name);
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 15000);
+      try {
+        const r = await fetch(normalizeHost(otaHost.value) + '/api/fw/check-header', { method: 'POST', body: form, signal: ctl.signal });
+        return await r.json();
+      } finally { clearTimeout(timer); }
+    }
+
     function otaUpload(file) {
       return new Promise((resolve, reject) => {
         const url = normalizeHost(otaHost.value) + '/api/fw/upload';
         log(`🌐 OTA → ${file.name} (${(file.size / 1024).toFixed(1)} КБ)`);
         const form = new FormData();
         form.append('firmware', file, file.name);
+        let pct = 0;
 
         const xhr = new XMLHttpRequest();
         xhr.open('POST', url, true);
@@ -398,7 +417,7 @@
 
         xhr.upload.onprogress = (e) => {
           if (e.lengthComputable) {
-            const pct = (e.loaded / e.total) * 100;
+            pct = (e.loaded / e.total) * 100;
             otaProgress.classList.add('visible');
             otaProgressBar.style.width = pct.toFixed(1) + '%';
             setStatus(`OTA: ${pct.toFixed(1)}%`);
@@ -407,32 +426,43 @@
 
         xhr.onload = () => {
           const ok = xhr.status >= 200 && xhr.status < 300;
-          const body = (xhr.responseText || '').trim();
-          let message = '';
-          if (body) {
-            try {
-              const j = JSON.parse(body);
-              message = j.message || '';
-            } catch (_) {
-              message = body;
-            }
-          }
-          if (ok) {
-            log(`✅ OTA успешно (${xhr.status}).`);
+          let j = null;
+          try { j = JSON.parse((xhr.responseText || '').trim()); } catch (_) {}
+          const message = (j && j.message) || '';
+          const status = j && j.status;
+
+          if (!ok || status === 'invalid_file' || status === 'error' || (j && j.success === false)) {
+            log(`❌ OTA ошибка${ok ? '' : ' HTTP ' + xhr.status}.`);
             if (message) log(`📩 ${message}`);
-            setStatus('Готово (OTA)', 'connected');
-            resolve(message);
-          } else {
-            log(`❌ OTA ошибка HTTP ${xhr.status}.`);
-            if (message) log(`📩 ${message}`);
-            setStatus(`OTA ошибка ${xhr.status}`, 'off');
-            reject(new Error(`HTTP ${xhr.status}`));
+            setStatus('OTA: ошибка', 'off');
+            reject(new Error(message || `HTTP ${xhr.status}`));
+            return;
           }
+          if (status === 'up_to_date' || status === 'not_newer') {
+            const msg = message || 'Обновление не требуется';
+            log(`ℹ️ ${msg}`);
+            setStatus('Обновление не требуется', 'warning');
+            resolve(msg);
+            return;
+          }
+          log(`✅ OTA успешно (${xhr.status}).`);
+          if (message) log(`📩 ${message}`);
+          if (j && j.version && j.version !== 'unknown') log(`🏷 Версия: ${j.version}`);
+          setStatus('Готово (OTA)', 'connected');
+          resolve(message);
         };
         xhr.onerror = () => {
-          log('❌ OTA: сетевая ошибка (CORS, DNS или устройство недоступно).');
-          setStatus('OTA: сетевая ошибка', 'off');
-          reject(new Error('network error'));
+          // Если файл почти весь передан, плата, скорее всего, применила его и перезагрузилась
+          if (pct >= 95) {
+            log('🔄 Файл передан, устройство, вероятно, применило прошивку и перезагружается.');
+            log('ℹ️ Ответ платы браузер не получил (нет заголовка CORS в старой прошивке).');
+            setStatus('Перезагрузка устройства…', 'warning');
+            resolve('');
+          } else {
+            log('❌ OTA: сетевая ошибка (CORS, DNS или устройство недоступно).');
+            setStatus('OTA: сетевая ошибка', 'off');
+            reject(new Error('network error'));
+          }
         };
         xhr.ontimeout = () => {
           log('❌ OTA: таймаут.');
@@ -461,8 +491,8 @@
 
       try {
         setStatus('Поиск OTA-пакета...');
-        const otaInfo = await getOtaFirmware(); // Используем отдельную функцию
-        
+        const otaInfo = await getOtaFirmware();
+
         log(`☁️ Скачивание OTA-пакета...`);
         const response = await fetch(otaInfo.url + '?t=' + Date.now());
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -472,7 +502,38 @@
         const file = new File([blob], otaInfo.name, { type: 'application/octet-stream' });
         log(`✅ Скачано: ${file.name} (${(file.size / 1024).toFixed(1)} КБ)`);
 
-        await otaUpload(file);
+        const ver = pkgVersion(arrayBuffer);
+        if (!ver) throw new Error('Файл не является OTA-пакетом (нет заголовка OTA1)');
+        log(`📦 Версия в пакете: ${ver}`);
+
+        // Шаг 1: плата сообщает, нужно ли обновление
+        setStatus('Проверка версии на устройстве...');
+        let chk = null;
+        try { chk = await otaCheck(file); }
+        catch (e) { log(`⚠️ Проверка версии недоступна (${e.name === 'AbortError' ? 'таймаут' : e.message}), отправляю без неё.`); }
+
+        if (chk) {
+          if (chk.status === 'up_to_date' || chk.status === 'not_newer') {
+            const msg = chk.message || 'Обновление не требуется';
+            log(`ℹ️ ${msg}`);
+            if (chk.version) log(`🏷 На устройстве: ${chk.version}, в пакете: ${ver}`);
+            setStatus('Обновление не требуется', 'warning');
+            alert(`ℹ️ ${msg}`);
+            return;
+          }
+          if (chk.status === 'invalid_file' || chk.success === false) {
+            const msg = chk.message || 'Устройство не приняло файл';
+            log(`❌ ${msg}`);
+            setStatus('OTA: файл не подходит', 'off');
+            alert(`❌ ${msg}`);
+            return;
+          }
+          if (chk.status === 'will_apply') log(`🆕 Будет установлено ${chk.fw_version} (на устройстве ${chk.local_version || 'неизвестно'}).`);
+        }
+
+        // Шаг 2: отправка всего файла
+        const msg = await otaUpload(file);
+        if (msg && /не требуется|не нужно/i.test(msg)) alert(`ℹ️ ${msg}`);
       } catch (e) {
         log(`❌ OTA: ${e.message}`);
         setStatus('OTA: ошибка', 'off');
