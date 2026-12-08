@@ -87,12 +87,12 @@
         </div>
         <div class="card">
           <div class="card-title">☁️ Прошивка с облака</div>
-          <div class="hlp">Файл скачается по встроенной ссылке (firmware.bin) и сразу запишется в плату.</div>
+          <div class="hlp">Файл ищется автоматически на GitHub (самая свежая версия).</div>
           <div class="btns"><button id="cloudFlashBtn" class="btn accent" disabled>☁️⚡ Прошить с облака</button></div>
         </div>
         <div class="card">
           <div class="card-title">🌐 Прошивка по IP (OTA)</div>
-          <div class="hlp">Скачает OTA-пакет из облака и отправит его на устройство. Хост: <code>esp.local</code> или IP (можно с портом).</div>
+          <div class="hlp">Скачает файл <code>ota_package.bin</code> с GitHub и отправит его на устройство.</div>
           <div class="host-row">
             <input type="text" id="otaHost" value="esp.local" placeholder="esp.local или 192.168.1.50" spellcheck="false" autocomplete="off">
           </div>
@@ -126,9 +126,10 @@
   <script type="module">
     import { ESPLoader, Transport } from 'https://unpkg.com/esptool-js/bundle.js';
     
-    // ПРЯМЫЕ ССЫЛКИ НА ВАШИ ФАЙЛЫ (будут искаться в корне репозитория)
-    const CLOUD_DOWNLOAD_URL = './firmware.bin';
-    const OTA_DOWNLOAD_URL = './ota_package.bin';
+    // НАСТРОЙКИ GITHUB API
+    const GITHUB_REPO = 'espopkey6-collab/esp32-flasher';
+    const FIRMWARE_FOLDER = 'firmware'; // Папка, где лежат файлы прошивок
+    const OTA_FILENAME = 'ota_package.bin'; // Жестко заданное имя для OTA-файла
 
     const connectBtn = document.getElementById('connectBtn');
     const disconnectBtn = document.getElementById('disconnectBtn');
@@ -151,8 +152,10 @@
     const otaProgress = document.getElementById('otaProgress');
     const otaProgressBar = otaProgress.querySelector('div');
     let port = null, transport = null, loader = null, isConnected = false, isTerminalOpen = false, chipName = '', consoleReader = null, terminalWriter = null;
+
     function log(msg) { logDiv.textContent += msg + '\n'; logDiv.scrollTop = logDiv.scrollHeight; }
     function setStatus(text, cls = '') { statusDiv.textContent = text; statusDiv.className = 'val ' + cls; }
+    
     async function forceClosePort() {
       if (consoleReader) { try { await consoleReader.cancel(); } catch (e) {} consoleReader = null; }
       if (terminalWriter) { try { terminalWriter.releaseLock(); } catch (e) {} terminalWriter = null; }
@@ -160,6 +163,7 @@
       if (port) { try { await port.close(); log('Порт принудительно закрыт.'); } catch (e) {} port = null; }
       isConnected = false; isTerminalOpen = false; terminalInputArea.style.display = 'none'; loader = null;
     }
+    
     async function watchdogReset() {
       const regs = { wdtConfig0: 0x60008090, wdtConfig1: 0x60008094, wdtWProtect: 0x600080a8 };
       const RTC_CNTL_WDT_WKEY = 0x50d83aa1;
@@ -172,6 +176,7 @@
         log('✅ Сброс');
       } catch (e) { log('⚠️ Watchdog уже сработал.'); }
     }
+    
     async function openTerminal() {
       await forceClosePort();
       log('📟 Запрос порта для терминала...');
@@ -192,22 +197,26 @@
         })();
       } catch (err) { log(`❌ Ошибка открытия терминала: ${err.message}`); await forceClosePort(); }
     }
+    
     async function sendTerminalCommand() {
       if (!isTerminalOpen || !terminalWriter) { log('⚠️ Терминал не активен.'); return; }
       const cmd = terminalInput.value; if (!cmd) return;
       try { const encoder = new TextEncoder(); await terminalWriter.write(encoder.encode(cmd + '\n')); log(`> ${cmd}`); terminalInput.value = ''; }
       catch (err) { log(`⚠️ Ошибка отправки: ${err.message}`); }
     }
+
     logViewBtn.addEventListener('click', async () => {
       if (isTerminalOpen) { await forceClosePort(); log('📟 Терминал остановлен.'); setStatus('Терминал закрыт', ''); }
       else { await openTerminal(); if (isTerminalOpen) setStatus('Терминал активен', 'connected'); }
     });
     sendBtn.addEventListener('click', sendTerminalCommand);
     terminalInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') sendTerminalCommand(); });
+    
     clearLogBtn.addEventListener('click', () => {
       logDiv.textContent = '';
       log('Лог очищен.');
     });
+    
     connectBtn.addEventListener('click', async () => {
       if (!navigator.serial) { alert('Web Serial API не поддерживается.'); return; }
       await forceClosePort();
@@ -236,6 +245,7 @@
         await forceClosePort();
       }
     });
+    
     disconnectBtn.addEventListener('click', async () => {
       await forceClosePort();
       setStatus('Не подключено');
@@ -244,10 +254,12 @@
       updateFlashButtons();
       log('Отключено пользователем.');
     });
+    
     fileInput.addEventListener('change', () => {
       updateFlashButtons();
       if (fileInput.files[0]) log(`Файл выбран: ${fileInput.files[0].name}`);
     });
+    
     function updateFlashButtons() {
       flashLocalBtn.disabled = !(isConnected && fileInput.files[0]);
       cloudFlashBtn.disabled = !isConnected;
@@ -255,65 +267,88 @@
       macBtn.disabled = !isConnected;
       otaFlashBtn.disabled = !isValidHost(otaHost.value);
     }
+    
     flashLocalBtn.addEventListener('click', async () => {
       const file = fileInput.files[0];
       if (!file) return;
       const arrayBuffer = await file.arrayBuffer();
       await doFlash(new Uint8Array(arrayBuffer));
     });
+
+    // ==========================================
+    // ФУНКЦИИ ДЛЯ РАБОТЫ С GITHUB
+    // ==========================================
+    
+    // Поиск САМОГО СВЕЖЕГО файла прошивки (для обычной прошивки)
+    async function getLatestFirmware() {
+      log('🔍 Поиск последней версии прошивки на GitHub...');
+      const apiUrl = `https://api.github.com/repos/${GITHUB_REPO}/contents/${FIRMWARE_FOLDER}`;
+      const response = await fetch(apiUrl);
+      if (!response.ok) throw new Error(`GitHub API: ${response.status}`);
+      const files = await response.json();
+      
+      const binFiles = files.filter(f => f.name.endsWith('.bin') && f.name !== OTA_FILENAME);
+      if (binFiles.length === 0) throw new Error('В репозитории не найдено ни одного файла прошивки.');
+      
+      binFiles.sort((a, b) => b.name.localeCompare(a.name)); // Сортируем по имени (дате)
+      const latestFile = binFiles[0];
+      log(`📄 Найдена прошивка: ${latestFile.name}`);
+      return { url: latestFile.download_url, name: latestFile.name };
+    }
+
+    // Скачивание конкретного файла ota_package.bin (для OTA)
+    async function getOtaFirmware() {
+      log(`🔍 Поиск OTA-файла (${OTA_FILENAME}) на GitHub...`);
+      const apiUrl = `https://api.github.com/repos/${GITHUB_REPO}/contents/${FIRMWARE_FOLDER}/${OTA_FILENAME}`;
+      const response = await fetch(apiUrl);
+      
+      if (!response.ok) {
+        if (response.status === 404) throw new Error(`Файл ${OTA_FILENAME} не найден в папке ${FIRMWARE_FOLDER}.`);
+        throw new Error(`GitHub API: ${response.status}`);
+      }
+      
+      const fileData = await response.json();
+      log(`📄 Найден OTA-файл: ${fileData.name}`);
+      return { url: fileData.download_url, name: fileData.name };
+    }
+
+    // ==========================================
+    // ОБРАБОТЧИКИ КНОПОК
+    // ==========================================
+
     cloudFlashBtn.addEventListener('click', async () => {
+      if (!isConnected || !loader) return;
+      
       cloudFlashBtn.disabled = true;
       flashLocalBtn.disabled = true;
       eraseBtn.disabled = true;
       macBtn.disabled = true;
       connectBtn.disabled = true;
       disconnectBtn.disabled = true;
-      setStatus('Проверка файла...');
+      setStatus('Поиск прошивки на GitHub...');
       
       try {
-        log('☁️ Запрос прошивки...');
+        const firmwareInfo = await getLatestFirmware();
         
-        // Функция для скачивания через XMLHttpRequest (резервный метод)
-        const fetchViaXHR = (url) => {
-          return new Promise((resolve, reject) => {
-            const xhr = new XMLHttpRequest();
-            xhr.open('GET', url, true);
-            xhr.responseType = 'arraybuffer';
-            xhr.onload = () => {
-              if (xhr.status === 200) resolve(xhr.response);
-              else reject(new Error(`HTTP ${xhr.status}`));
-            };
-            xhr.onerror = () => reject(new Error('Network Error (XHR)'));
-            xhr.send();
-          });
-        };
-
-        let arrayBuffer;
-        try {
-          // Пытаемся скачать стандартным fetch
-          const response = await fetch(CLOUD_DOWNLOAD_URL + '?t=' + Date.now()); // Добавляем timestamp чтобы обойти кэш
-          if (!response.ok) throw new Error(`HTTP ${response.status}`);
-          arrayBuffer = await response.arrayBuffer();
-        } catch (fetchError) {
-          // Если fetch упал с ошибкой (CORS, Failed to fetch), пробуем через XHR
-          log(`⚠️ Ошибка Fetch (${fetchError.message}). Пробуем альтернативный метод...`);
-          arrayBuffer = await fetchViaXHR(CLOUD_DOWNLOAD_URL);
-        }
-
-        if (!arrayBuffer || arrayBuffer.byteLength === 0) {
-          throw new Error('Файл пустой или не загружен.');
-        }
-
+        setStatus(`Скачивание: ${firmwareInfo.name}`);
+        log(`☁️ Скачивание файла с GitHub...`);
+        
+        const response = await fetch(firmwareInfo.url + '?t=' + Date.now());
+        if (!response.ok) throw new Error(`Ошибка скачивания: ${response.status}`);
+        
+        const arrayBuffer = await response.arrayBuffer();
         log(`✅ Скачано в память: ${(arrayBuffer.byteLength / 1024).toFixed(1)} КБ`);
+        
         await doFlash(new Uint8Array(arrayBuffer));
-
       } catch (err) {
         log(`❌ Ошибка: ${err.message}`);
         setStatus('Ошибка загрузки', 'off');
       } finally {
         updateFlashButtons();
+        connectBtn.disabled = false;
       }
     });
+    
     eraseBtn.addEventListener('click', async () => {
       if (!isConnected || !loader) return;
       if (!confirm('Стереть всю флеш-память?')) return;
@@ -323,6 +358,7 @@
       catch (err) { log(`❌ Ошибка стирания: ${err.message}`); }
       finally { updateFlashButtons(); }
     });
+    
     macBtn.addEventListener('click', async () => {
       if (!loader || !isConnected) return;
       macBtn.disabled = true;
@@ -424,16 +460,17 @@
       otaProgressBar.style.width = '0%';
 
       try {
-        setStatus('Скачивание OTA-пакета...');
-        log('☁️ Запрос OTA-пакета...');
-        const response = await fetch(OTA_DOWNLOAD_URL);
-        if (!response.ok) throw new Error(`Файл не найден (HTTP ${response.status}). Убедитесь, что ota_package.bin загружен на GitHub.`);
+        setStatus('Поиск OTA-пакета...');
+        const otaInfo = await getOtaFirmware(); // Используем отдельную функцию
+        
+        log(`☁️ Скачивание OTA-пакета...`);
+        const response = await fetch(otaInfo.url + '?t=' + Date.now());
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
-        const fileName = 'ota_package.bin';
         const arrayBuffer = await response.arrayBuffer();
         const blob = new Blob([arrayBuffer], { type: 'application/octet-stream' });
-        const file = new File([blob], fileName, { type: 'application/octet-stream' });
-        log(`✅ Скачано: ${fileName} (${(file.size / 1024).toFixed(1)} КБ)`);
+        const file = new File([blob], otaInfo.name, { type: 'application/octet-stream' });
+        log(`✅ Скачано: ${file.name} (${(file.size / 1024).toFixed(1)} КБ)`);
 
         await otaUpload(file);
       } catch (e) {
