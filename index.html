@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ESP32-C3 Web Flasher (Yandex Disk)</title>
+  <title>ESP32-C3 Web Flasher</title>
   <style>
     :root{--p:#00d4ff;--s:#7b61ff;--d:#0a0e17;--d2:#070a12;--l:#1a1f2e;--t:#e2e8f0;--tm:#94a3b8;--ok:#00ff88;--err:#ff4757;--off:#ffaa00}
     *{box-sizing:border-box;margin:0;padding:0}
@@ -60,7 +60,7 @@
   <div class="cnt">
     <div class="hdr">
       <h1>ESP32-C3 Flasher</h1>
-      <div class="ip">Web Serial · Yandex Disk API</div>
+      <div class="ip">Web Serial · esptool</div>
     </div>
     <div class="main-grid">
       <div class="left-col">
@@ -86,13 +86,13 @@
           <div class="btns"><button id="flashLocalBtn" class="btn p" disabled>⚡ Прошить с ПК</button></div>
         </div>
         <div class="card">
-          <div class="card-title">☁️ Прошивка с Облака</div>
-          <div class="hlp">Файл будет скачан с облака и записан на плату.</div>
-          <div class="btns"><button id="cloudFlashBtn" class="btn accent" disabled>☁️⚡ Прошить с Облака</button></div>
+          <div class="card-title">☁️ Прошивка с облака</div>
+          <div class="hlp">Файл скачается по встроенной ссылке (firmware.bin) и сразу запишется в плату.</div>
+          <div class="btns"><button id="cloudFlashBtn" class="btn accent" disabled>☁️⚡ Прошить с облака</button></div>
         </div>
         <div class="card">
           <div class="card-title">🌐 Прошивка по IP (OTA)</div>
-          <div class="hlp">Скачает OTA-пакет с Оьлака и отправит его на устройство.</div>
+          <div class="hlp">Скачает OTA-пакет из облака и отправит его на устройство. Хост: <code>esp.local</code> или IP (можно с портом).</div>
           <div class="host-row">
             <input type="text" id="otaHost" value="esp.local" placeholder="esp.local или 192.168.1.50" spellcheck="false" autocomplete="off">
           </div>
@@ -121,13 +121,14 @@
         </div>
       </div>
     </div>
-    <div class="ftr">ESP32-C3 Web Flasher · <span class="led"></span> Yandex Disk API</div>
+    <div class="ftr">ESP32-C3 Web Flasher · <span class="led"></span> esptool</div>
   </div>
   <script type="module">
     import { ESPLoader, Transport } from 'https://unpkg.com/esptool-js/bundle.js';
     
-    // ВАША ПУБЛИЧНАЯ ССЫЛКА НА ПАПКУ
-    const YANDEX_PUBLIC_URL = 'https://disk.yandex.ru/d/rT_k_UKTv7X7NA';
+    // ПРЯМЫЕ ССЫЛКИ НА ВАШИ ФАЙЛЫ (будут искаться в корне репозитория)
+    const CLOUD_DOWNLOAD_URL = './firmware.bin';
+    const OTA_DOWNLOAD_URL = './ota_package.bin';
 
     const connectBtn = document.getElementById('connectBtn');
     const disconnectBtn = document.getElementById('disconnectBtn');
@@ -150,10 +151,8 @@
     const otaProgress = document.getElementById('otaProgress');
     const otaProgressBar = otaProgress.querySelector('div');
     let port = null, transport = null, loader = null, isConnected = false, isTerminalOpen = false, chipName = '', consoleReader = null, terminalWriter = null;
-
     function log(msg) { logDiv.textContent += msg + '\n'; logDiv.scrollTop = logDiv.scrollHeight; }
     function setStatus(text, cls = '') { statusDiv.textContent = text; statusDiv.className = 'val ' + cls; }
-    
     async function forceClosePort() {
       if (consoleReader) { try { await consoleReader.cancel(); } catch (e) {} consoleReader = null; }
       if (terminalWriter) { try { terminalWriter.releaseLock(); } catch (e) {} terminalWriter = null; }
@@ -161,7 +160,6 @@
       if (port) { try { await port.close(); log('Порт принудительно закрыт.'); } catch (e) {} port = null; }
       isConnected = false; isTerminalOpen = false; terminalInputArea.style.display = 'none'; loader = null;
     }
-    
     async function watchdogReset() {
       const regs = { wdtConfig0: 0x60008090, wdtConfig1: 0x60008094, wdtWProtect: 0x600080a8 };
       const RTC_CNTL_WDT_WKEY = 0x50d83aa1;
@@ -174,7 +172,6 @@
         log('✅ Сброс');
       } catch (e) { log('⚠️ Watchdog уже сработал.'); }
     }
-    
     async function openTerminal() {
       await forceClosePort();
       log('📟 Запрос порта для терминала...');
@@ -195,26 +192,22 @@
         })();
       } catch (err) { log(`❌ Ошибка открытия терминала: ${err.message}`); await forceClosePort(); }
     }
-    
     async function sendTerminalCommand() {
       if (!isTerminalOpen || !terminalWriter) { log('⚠️ Терминал не активен.'); return; }
       const cmd = terminalInput.value; if (!cmd) return;
       try { const encoder = new TextEncoder(); await terminalWriter.write(encoder.encode(cmd + '\n')); log(`> ${cmd}`); terminalInput.value = ''; }
       catch (err) { log(`⚠️ Ошибка отправки: ${err.message}`); }
     }
-
     logViewBtn.addEventListener('click', async () => {
       if (isTerminalOpen) { await forceClosePort(); log('📟 Терминал остановлен.'); setStatus('Терминал закрыт', ''); }
       else { await openTerminal(); if (isTerminalOpen) setStatus('Терминал активен', 'connected'); }
     });
     sendBtn.addEventListener('click', sendTerminalCommand);
     terminalInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') sendTerminalCommand(); });
-    
     clearLogBtn.addEventListener('click', () => {
       logDiv.textContent = '';
       log('Лог очищен.');
     });
-    
     connectBtn.addEventListener('click', async () => {
       if (!navigator.serial) { alert('Web Serial API не поддерживается.'); return; }
       await forceClosePort();
@@ -243,7 +236,6 @@
         await forceClosePort();
       }
     });
-    
     disconnectBtn.addEventListener('click', async () => {
       await forceClosePort();
       setStatus('Не подключено');
@@ -252,12 +244,10 @@
       updateFlashButtons();
       log('Отключено пользователем.');
     });
-    
     fileInput.addEventListener('change', () => {
       updateFlashButtons();
       if (fileInput.files[0]) log(`Файл выбран: ${fileInput.files[0].name}`);
     });
-    
     function updateFlashButtons() {
       flashLocalBtn.disabled = !(isConnected && fileInput.files[0]);
       cloudFlashBtn.disabled = !isConnected;
@@ -265,80 +255,65 @@
       macBtn.disabled = !isConnected;
       otaFlashBtn.disabled = !isValidHost(otaHost.value);
     }
-    
     flashLocalBtn.addEventListener('click', async () => {
       const file = fileInput.files[0];
       if (!file) return;
       const arrayBuffer = await file.arrayBuffer();
       await doFlash(new Uint8Array(arrayBuffer));
     });
-
-    // ==========================================
-    // ЛОГИКА СКАЧИВАНИЯ С ОБЛАКА
-    // ==========================================
-    
-    // Функция получения файла через endpoint /download
-    async function getYandexPublicFile(publicUrl, filename) {
-      // Формируем ссылку на конкретный файл внутри публичной папки
-      // Если filename не передан, запрашиваем всю папку (на случай если файл один)
-      const targetUrl = filename ? `${publicUrl}/${filename}` : publicUrl;
-      
-      const apiUrl = `https://cloud-api.yandex.net/v1/disk/public/resources/download?public_key=${encodeURIComponent(targetUrl)}`;
-      
-      log('☁️ Запрос прямой ссылки на файл...');
-      const response = await fetch(apiUrl, { referrerPolicy: 'no-referrer' });
-      
-      if (!response.ok) {
-        throw new Error(`API Яндекса вернул ошибку: ${response.status}`);
-      }
-      
-      const json = await response.json();
-      if (!json.href) {
-        throw new Error('Яндекс не вернул ссылку для скачивания.');
-      }
-      
-      log('✅ Ссылка получена. Начинаю скачивание...');
-      const fileResponse = await fetch(json.href);
-      if (!fileResponse.ok) throw new Error(`Ошибка скачивания файла: ${fileResponse.status}`);
-      
-      const arrayBuffer = await fileResponse.arrayBuffer();
-      return arrayBuffer;
-    }
-
     cloudFlashBtn.addEventListener('click', async () => {
-      if (!isConnected || !loader) return;
-      
       cloudFlashBtn.disabled = true;
       flashLocalBtn.disabled = true;
       eraseBtn.disabled = true;
       macBtn.disabled = true;
       connectBtn.disabled = true;
       disconnectBtn.disabled = true;
-      setStatus('Запрос файла с Облака...');
+      setStatus('Проверка файла...');
       
       try {
-        log('☁️ Подключение к Облаку...');
-        const fileInfo = await getYandexDownloadUrl();
+        log('☁️ Запрос прошивки...');
         
-        log(`📄 Имя файла прошивки: ${fileInfo.name}`);
-        setStatus(`Скачивание: ${fileInfo.name}`);
-        
-        const response = await fetch(fileInfo.href);
-        if (!response.ok) throw new Error(`Ошибка скачивания: ${response.status}`);
-        
-        const arrayBuffer = await response.arrayBuffer();
+        // Функция для скачивания через XMLHttpRequest (резервный метод)
+        const fetchViaXHR = (url) => {
+          return new Promise((resolve, reject) => {
+            const xhr = new XMLHttpRequest();
+            xhr.open('GET', url, true);
+            xhr.responseType = 'arraybuffer';
+            xhr.onload = () => {
+              if (xhr.status === 200) resolve(xhr.response);
+              else reject(new Error(`HTTP ${xhr.status}`));
+            };
+            xhr.onerror = () => reject(new Error('Network Error (XHR)'));
+            xhr.send();
+          });
+        };
+
+        let arrayBuffer;
+        try {
+          // Пытаемся скачать стандартным fetch
+          const response = await fetch(CLOUD_DOWNLOAD_URL + '?t=' + Date.now()); // Добавляем timestamp чтобы обойти кэш
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          arrayBuffer = await response.arrayBuffer();
+        } catch (fetchError) {
+          // Если fetch упал с ошибкой (CORS, Failed to fetch), пробуем через XHR
+          log(`⚠️ Ошибка Fetch (${fetchError.message}). Пробуем альтернативный метод...`);
+          arrayBuffer = await fetchViaXHR(CLOUD_DOWNLOAD_URL);
+        }
+
+        if (!arrayBuffer || arrayBuffer.byteLength === 0) {
+          throw new Error('Файл пустой или не загружен.');
+        }
+
         log(`✅ Скачано в память: ${(arrayBuffer.byteLength / 1024).toFixed(1)} КБ`);
-        
         await doFlash(new Uint8Array(arrayBuffer));
+
       } catch (err) {
         log(`❌ Ошибка: ${err.message}`);
-        setStatus('Ошибка Облака', 'off');
+        setStatus('Ошибка загрузки', 'off');
       } finally {
         updateFlashButtons();
-        connectBtn.disabled = false;
       }
     });
-    
     eraseBtn.addEventListener('click', async () => {
       if (!isConnected || !loader) return;
       if (!confirm('Стереть всю флеш-память?')) return;
@@ -348,7 +323,6 @@
       catch (err) { log(`❌ Ошибка стирания: ${err.message}`); }
       finally { updateFlashButtons(); }
     });
-    
     macBtn.addEventListener('click', async () => {
       if (!loader || !isConnected) return;
       macBtn.disabled = true;
@@ -450,19 +424,16 @@
       otaProgressBar.style.width = '0%';
 
       try {
-        setStatus('Запрос OTA-пакета...');
-        log('☁️ Поиск OTA-пакета на Облаке...');
-        const fileInfo = await getYandexDownloadUrl();
-        
-        log(`📄 Имя OTA-файла: ${fileInfo.name}`);
-        log(`✅ Начинаю скачивание...`);
-        const response = await fetch(fileInfo.href);
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        setStatus('Скачивание OTA-пакета...');
+        log('☁️ Запрос OTA-пакета...');
+        const response = await fetch(OTA_DOWNLOAD_URL);
+        if (!response.ok) throw new Error(`Файл не найден (HTTP ${response.status}). Убедитесь, что ota_package.bin загружен на GitHub.`);
 
+        const fileName = 'ota_package.bin';
         const arrayBuffer = await response.arrayBuffer();
         const blob = new Blob([arrayBuffer], { type: 'application/octet-stream' });
-        const file = new File([blob], fileInfo.name, { type: 'application/octet-stream' });
-        log(`✅ Скачано: ${file.name} (${(file.size / 1024).toFixed(1)} КБ)`);
+        const file = new File([blob], fileName, { type: 'application/octet-stream' });
+        log(`✅ Скачано: ${fileName} (${(file.size / 1024).toFixed(1)} КБ)`);
 
         await otaUpload(file);
       } catch (e) {
