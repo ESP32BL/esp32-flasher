@@ -87,12 +87,12 @@
         </div>
         <div class="card">
           <div class="card-title">☁️ Прошивка с облака</div>
-          <div class="hlp">Файл скачается по встроенной ссылке и сразу запишется в плату.</div>
+          <div class="hlp">Файл скачается по встроенной ссылке (firmware.bin) и сразу запишется в плату.</div>
           <div class="btns"><button id="cloudFlashBtn" class="btn accent" disabled>☁️⚡ Прошить с облака</button></div>
         </div>
         <div class="card">
           <div class="card-title">🌐 Прошивка по IP (OTA)</div>
-          <div class="hlp">Скачает OTA-пакет из облака (папка <code>ESP32</code>) и отправит его на устройство. Хост: <code>esp.local</code> или IP (можно с портом).</div>
+          <div class="hlp">Скачает OTA-пакет из облака и отправит его на устройство. Хост: <code>esp.local</code> или IP (можно с портом).</div>
           <div class="host-row">
             <input type="text" id="otaHost" value="esp.local" placeholder="esp.local или 192.168.1.50" spellcheck="false" autocomplete="off">
           </div>
@@ -125,8 +125,11 @@
   </div>
   <script type="module">
     import { ESPLoader, Transport } from 'https://unpkg.com/esptool-js/bundle.js';
-    const PROXY_URL = 'https://esp-proxy.esp-flasher-2026.workers.dev';
-    const OTA_DOWNLOAD_URL = `${PROXY_URL}/download-ota`;
+    
+    // ПРЯМЫЕ ССЫЛКИ НА ВАШИ ФАЙЛЫ (будут искаться в корне репозитория)
+    const CLOUD_DOWNLOAD_URL = './firmware.bin';
+    const OTA_DOWNLOAD_URL = './ota_package.bin';
+
     const connectBtn = document.getElementById('connectBtn');
     const disconnectBtn = document.getElementById('disconnectBtn');
     const macBtn = document.getElementById('macBtn');
@@ -250,7 +253,6 @@
       cloudFlashBtn.disabled = !isConnected;
       eraseBtn.disabled = !isConnected;
       macBtn.disabled = !isConnected;
-      // OTA не требует Web Serial и локального файла — прошивка берётся из облака (папка ESP32)
       otaFlashBtn.disabled = !isValidHost(otaHost.value);
     }
     flashLocalBtn.addEventListener('click', async () => {
@@ -266,20 +268,17 @@
       macBtn.disabled = true;
       connectBtn.disabled = true;
       disconnectBtn.disabled = true;
-      setStatus('Проверка файла в облаке...');
+      setStatus('Проверка файла...');
       try {
-        const response = await fetch(`${PROXY_URL}/download`);
-        if (!response.ok) throw new Error('Ошибка скачивания');
-        const fileName = response.headers.get('X-File-Name') || 'прошивка.bin';
-        const confirmed = confirm(`Найден файл: ${fileName}\n\nПрошить эту прошивку в устройство?`);
-        if (!confirmed) {
-          log('⏹ Прошивка отменена пользователем.');
-          setStatus('Отменено', 'warning');
-          updateFlashButtons();
-          return;
-        }
+        const response = await fetch(CLOUD_DOWNLOAD_URL);
+        if (!response.ok) throw new Error(`Файл не найден (HTTP ${response.status}). Убедитесь, что firmware.bin загружен на GitHub.`);
+        
         setStatus('Скачивание с облака...');
+        log('☁️ Скачивание прошивки...');
+        
         const arrayBuffer = await response.arrayBuffer();
+        log(`✅ Скачано в память: ${(arrayBuffer.byteLength / 1024).toFixed(1)} КБ`);
+        
         await doFlash(new Uint8Array(arrayBuffer));
       } catch (err) {
         log(`❌ Ошибка: ${err.message}`);
@@ -312,7 +311,6 @@
     function isValidHost(v) {
       const s = (v || '').trim();
       if (!s) return false;
-      // esp.local, esp-XXXX.local, IPv4, IPv4:port, hostname:port, с http(s)://
       return /^(https?:\/\/)?([a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?\.)*[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(:\d{1,5})?$/.test(s) ||
              /^(https?:\/\/)?\d{1,3}(\.\d{1,3}){3}(:\d{1,5})?$/.test(s);
     }
@@ -333,7 +331,7 @@
 
         const xhr = new XMLHttpRequest();
         xhr.open('POST', url, true);
-        xhr.timeout = 180000; // 3 мин на загрузку
+        xhr.timeout = 180000;
 
         xhr.upload.onprogress = (e) => {
           if (e.lengthComputable) {
@@ -347,7 +345,6 @@
         xhr.onload = () => {
           const ok = xhr.status >= 200 && xhr.status < 300;
           const body = (xhr.responseText || '').trim();
-          // Извлекаем только поле message, если ответ — JSON
           let message = '';
           if (body) {
             try {
@@ -389,7 +386,7 @@
     }
 
     otaFlashBtn.addEventListener('click', async () => {
-      if (!isValidHost(otaHost.value)) { log('⚠️ Некорректный хост (ожидается esp.local или IP).'); return; }
+      if (!isValidHost(otaHost.value)) { log('⚠️ Некорректный хост.'); return; }
 
       otaFlashBtn.disabled = true;
       flashLocalBtn.disabled = true;
@@ -400,21 +397,17 @@
       otaProgressBar.style.width = '0%';
 
       try {
-        // 1. Скачиваем OTA-пакет из облака (отдельный файл из папки ESP32)
-        setStatus('Проверка OTA-пакета в облаке...');
-        log('☁️ Запрос OTA-пакета из облака...');
-        const response = await fetch(OTA_DOWNLOAD_URL);
-        if (!response.ok) throw new Error(`Ошибка скачивания (HTTP ${response.status})`);
-
-        const fileName = response.headers.get('X-File-Name') || 'ota_package.bin';
         setStatus('Скачивание OTA-пакета...');
-        log(`☁️ Скачивание: ${fileName}`);
+        log('☁️ Запрос OTA-пакета...');
+        const response = await fetch(OTA_DOWNLOAD_URL);
+        if (!response.ok) throw new Error(`Файл не найден (HTTP ${response.status}). Убедитесь, что ota_package.bin загружен на GitHub.`);
+
+        const fileName = 'ota_package.bin';
         const arrayBuffer = await response.arrayBuffer();
         const blob = new Blob([arrayBuffer], { type: 'application/octet-stream' });
         const file = new File([blob], fileName, { type: 'application/octet-stream' });
         log(`✅ Скачано: ${fileName} (${(file.size / 1024).toFixed(1)} КБ)`);
 
-        // 2. Отправляем на устройство по OTA
         await otaUpload(file);
       } catch (e) {
         log(`❌ OTA: ${e.message}`);
@@ -428,7 +421,6 @@
       }
     });
 
-    // перепроверка кнопки OTA при вводе хоста
     otaHost.addEventListener('input', updateFlashButtons);
     otaHost.addEventListener('change', updateFlashButtons);
 
@@ -469,7 +461,6 @@
       }
     }
 
-    // Первичная инициализация состояния кнопок (чтобы OTA была активна сразу при загрузке)
     updateFlashButtons();
   </script>
 </body>
