@@ -60,7 +60,7 @@
   <div class="cnt">
     <div class="hdr">
       <h1>ESP32-C3 Flasher</h1>
-      <div class="ip">Web Serial · Yandex Disk</div>
+      <div class="ip">Web Serial · Yandex Disk API</div>
     </div>
     <div class="main-grid">
       <div class="left-col">
@@ -86,13 +86,13 @@
           <div class="btns"><button id="flashLocalBtn" class="btn p" disabled>⚡ Прошить с ПК</button></div>
         </div>
         <div class="card">
-          <div class="card-title">☁️ Прошивка с Яндекс.Диска</div>
-          <div class="hlp">Файл будет скачан напрямую из вашей публичной папки на Яндекс.Диске.</div>
-          <div class="btns"><button id="cloudFlashBtn" class="btn accent" disabled>☁️⚡ Прошить с Яндекс.Диска</button></div>
+          <div class="card-title">☁️ Прошивка с Облака</div>
+          <div class="hlp">Файл будет скачан с облака и записан на плату.</div>
+          <div class="btns"><button id="cloudFlashBtn" class="btn accent" disabled>☁️⚡ Прошить с Облака</button></div>
         </div>
         <div class="card">
           <div class="card-title">🌐 Прошивка по IP (OTA)</div>
-          <div class="hlp">Скачает OTA-пакет с Яндекс.Диска и отправит его на устройство.</div>
+          <div class="hlp">Скачает OTA-пакет с Оьлака и отправит его на устройство.</div>
           <div class="host-row">
             <input type="text" id="otaHost" value="esp.local" placeholder="esp.local или 192.168.1.50" spellcheck="false" autocomplete="off">
           </div>
@@ -127,10 +127,7 @@
     import { ESPLoader, Transport } from 'https://unpkg.com/esptool-js/bundle.js';
     
     // ВАША ПУБЛИЧНАЯ ССЫЛКА НА ПАПКУ
-    const YANDEX_PUBLIC_URL = 'disk.yandex.ru/d/rT_k_UKTvX7NA';
-    // Имя файла прошивки внутри этой папки (измените, если файл называется иначе)
-    const FIRMWARE_FILENAME = 'firmware.bin'; 
-    const OTA_FILENAME = 'ota_package.bin';
+    const YANDEX_PUBLIC_URL = 'https://disk.yandex.ru/d/rT_k_UKTv7X7NA';
 
     const connectBtn = document.getElementById('connectBtn');
     const disconnectBtn = document.getElementById('disconnectBtn');
@@ -277,30 +274,25 @@
     });
 
     // ==========================================
-    // ЛОГИКА СКАЧИВАНИЯ С ЯНДЕКС.ДИСКА
+    // ЛОГИКА СКАЧИВАНИЯ С ОБЛАКА
     // ==========================================
     
-    // Функция получения прямой ссылки на файл из публичной папки Яндекса
-    async function getYandexDownloadUrl(filename) {
-      // 1. Получаем список файлов в публичной папке
+    // Функция получения прямой ссылки на первый .bin файл из публичной папки
+    async function getYandexDownloadUrl() {
       const metaUrl = `https://cloud-api.yandex.net/v1/disk/public/resources?public_key=${encodeURIComponent(YANDEX_PUBLIC_URL)}&limit=100`;
       const res = await fetch(metaUrl);
-      if (!res.ok) throw new Error(`Ошибка API Яндекса: ${res.status}`);
+      if (!res.ok) throw new Error(`Ошибка API Облака: ${res.status}`);
       const data = await res.json();
       
-      // 2. Ищем нужный файл
       const items = data._embedded.items;
-      const fileItem = items.find(item => item.name.toLowerCase() === filename.toLowerCase());
+      // Ищем ЛЮБОЙ файл с расширением .bin (вместо жесткого имени)
+      const fileItem = items.find(item => item.type === 'file' && item.name.toLowerCase().endsWith('.bin'));
       
       if (!fileItem) {
-        throw new Error(`Файл "${filename}" не найден в папке. Убедитесь, что он там есть.`);
+        throw new Error('В папке не найдено ни одного .bin файла.');
       }
       
-      // 3. Получаем ссылку для скачивания
-      const downloadUrl = fileItem.file; 
-      if (!downloadUrl) throw new Error('Яндекс не вернул ссылку для скачивания.');
-      
-      return { href: downloadUrl, name: fileItem.name };
+      return { href: fileItem.file, name: fileItem.name };
     }
 
     cloudFlashBtn.addEventListener('click', async () => {
@@ -312,14 +304,14 @@
       macBtn.disabled = true;
       connectBtn.disabled = true;
       disconnectBtn.disabled = true;
-      setStatus('Запрос файла с Яндекс.Диска...');
+      setStatus('Запрос файла с Облака...');
       
       try {
-        log('☁️ Подключение к Яндекс.Диску...');
-        const fileInfo = await getYandexDownloadUrl(FIRMWARE_FILENAME);
+        log('☁️ Подключение к Облаку...');
+        const fileInfo = await getYandexDownloadUrl();
         
-        log(`✅ Найден файл: ${fileInfo.name}. Начинаю скачивание...`);
-        setStatus('Скачивание прошивки...');
+        log(`📄 Имя файла прошивки: ${fileInfo.name}`);
+        setStatus(`Скачивание: ${fileInfo.name}`);
         
         const response = await fetch(fileInfo.href);
         if (!response.ok) throw new Error(`Ошибка скачивания: ${response.status}`);
@@ -330,7 +322,7 @@
         await doFlash(new Uint8Array(arrayBuffer));
       } catch (err) {
         log(`❌ Ошибка: ${err.message}`);
-        setStatus('Ошибка Яндекс.Диска', 'off');
+        setStatus('Ошибка Облака', 'off');
       } finally {
         updateFlashButtons();
         connectBtn.disabled = false;
@@ -449,10 +441,11 @@
 
       try {
         setStatus('Запрос OTA-пакета...');
-        log('☁️ Поиск OTA-пакета на Яндекс.Диске...');
-        const fileInfo = await getYandexDownloadUrl(OTA_FILENAME);
+        log('☁️ Поиск OTA-пакета на Облаке...');
+        const fileInfo = await getYandexDownloadUrl();
         
-        log(`✅ Найден файл: ${fileInfo.name}. Скачивание...`);
+        log(`📄 Имя OTA-файла: ${fileInfo.name}`);
+        log(`✅ Начинаю скачивание...`);
         const response = await fetch(fileInfo.href);
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
